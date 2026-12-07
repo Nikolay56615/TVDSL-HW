@@ -8,8 +8,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from HW4.funnyir import compile_source
-from PROJECT.funnyjvm import emit_class
+from HW4.funnyir import IRRuntimeError, compile_source, execute
+from PROJECT.funnyjvm import compile_source as compile_project, emit_class
 from PROJECT.funnyjvm.cli import _jdk_tool, build_runtime, encode_arguments, launch
 
 
@@ -88,6 +88,61 @@ class JVMTests(unittest.TestCase):
         process = self.invoke(factory.after, "main", [[]])
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(json.loads(process.stdout), [[]])
+
+    def test_project_arrays_start_empty_and_grow(self):
+        source = """size(run:bool) returns r:int {
+            if(run) { inferred[2]=9; }
+            r=length(inferred);
+        }
+        main(run:bool) returns a:array<int>, old:int[], n:int uses scratch:int[] {
+            old=scratch;
+            a[0]=42;
+            a[3]=17;
+            n=size(run)+size(false);
+        }"""
+        result = compile_project(source)
+        self.assertTrue(result.ok, result.diagnostics)
+        for module in (result.before, result.after):
+            for run, size in ((True, 3), (False, 0)):
+                with self.subTest(opt=module is result.after, run=run):
+                    expected = [[42, 0, 0, 17], [], size]
+                    self.assertEqual(execute(module, "main", [run]), expected)
+                    process = self.invoke(module, "main", [run])
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertEqual(json.loads(process.stdout), expected)
+
+    def test_project_growth_preserves_input_and_fills_bool_gaps(self):
+        source = """main(a:int[]) returns grown:int[], old:int[], flags:array<bool> {
+            grown=a;
+            grown[3]=17;
+            old=a;
+            flags[2]=true;
+        }"""
+        result = compile_project(source)
+        self.assertTrue(result.ok, result.diagnostics)
+        expected = [[42, 0, 0, 17], [42], [False, False, True]]
+        for module in (result.before, result.after):
+            self.assertEqual(execute(module, "main", [[42]]), expected)
+            process = self.invoke(module, "main", [[42]])
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertEqual(json.loads(process.stdout), expected)
+
+    def test_project_array_bounds(self):
+        for source, code in (
+            ("main() returns a:int[] {a[-1]=1;}", "array_bounds"),
+            ("main() returns a:int[] {a[2147483647]=1;}", "out_of_memory"),
+            ("main() returns r:int uses a:int[] {a[2]=3; r=a[3];}", "array_bounds"),
+        ):
+            result = compile_project(source)
+            self.assertTrue(result.ok, result.diagnostics)
+            for module in (result.before, result.after):
+                with self.subTest(source=source, opt=module is result.after):
+                    with self.assertRaises(IRRuntimeError) as error:
+                        execute(module)
+                    self.assertEqual(error.exception.code, code)
+                    process = self.invoke(module, "main", [])
+                    self.assertEqual(process.returncode, 1, process.stderr)
+                    self.assertIn(f"[{code}]", process.stderr)
 
     def test_undefined_local_does_not_turn_into_zero(self):
         result = self.compile("main(p:int) returns r:int uses x:int {if(p>0)x=4; r=x;}")

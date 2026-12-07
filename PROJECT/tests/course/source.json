@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/nsu-fit/TVDSL",
-  "revision": "549d9247f65a2a5344fcf838f2fc6150cff06856",
+  "revision": "9fd094e0ed1fc3bfb15254fe308c7d97e9493719",
   "directory": "project/examples",
   "sha256": {
     "step01/bad_missing_semicolon.funny": "a2d650395a82bfc9467a675dd15557b9db15b357639e49dfdde0a67ac4bdf99d",
@@ -30,6 +30,7 @@
     "step07/bad_index_not_int.funny": "8f36f0d2312821d9bfd85a9d3eb68459259d5d1b5d49b5c819a6179c593c7592",
     "step07/good_array_update_nested.funny": "5fab9fa8ddfe868bb4dea35e7b2fcda108fe81ee9430e97d29934ef3fcfef49b",
     "step07/good_array_update_sugar.funny": "07f726f6624af07dc27fd0c221e39c0204ddbc9233588de154d405971671e88c",
+    "step07/growarray.funny": "705543c4de4f7ebbc62b553f216e5554386e2d4eccf77d6a746f57866e346016",
     "step08/bad_length_on_int.funny": "83e76a08eb907feedd9ca90ee2983864e412f295ff2517db06eb12b3e9e92607",
     "step08/good_length_bounds.funny": "44e9bf81e9c26d4b9580d8dd7d0417034ffb793ba6b7fc589200b67a23e7ffd5",
     "step08/good_length_sum.funny": "62d1ef3e44f0a71197bfaaa2fd7bf943b4eff25dd9e9d40e92a1fb175be3b416",

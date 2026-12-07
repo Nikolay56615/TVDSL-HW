@@ -1,0 +1,10 @@
+main(n:int) returns r:int
+    requires n >= 0
+    ensures r == n {
+    i = 0;
+    r = 0;
+    while (i < n) invariant 0 <= i and i <= n and r == i {
+        r = r + 1;
+        i = i + 1;
+    }
+}

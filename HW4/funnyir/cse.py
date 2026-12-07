@@ -56,7 +56,7 @@ class _BlockValues:
         return None
 
     def process(self, instruction):
-        # Сначала читаем прежние значения: в x=x+1 запись происходит после чтения x.
+        # Операнды читаются до записи результата, в том числе в x=x+1.
         values = tuple(self.operand(arg) for arg in instruction.get("args", []))
         key = self.expression(instruction, values)
         result = None
@@ -67,7 +67,7 @@ class _BlockValues:
             result = self.expressions[key]
             available = self.holders.get(result)
             if available:
-                # Если t=a+b уже затёрт, берём сохранившуюся копию или считаем заново.
+                # После перезаписи регистра прежний результат доступен только через его копии.
                 source = min(available)
                 replacement = {name: value for name, value in instruction.items()
                                if name not in {"operator", "args"}}

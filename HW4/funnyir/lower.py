@@ -6,6 +6,8 @@
 
 from copy import deepcopy
 
+from HW3.funnytypes.types import ARRAY_ELEMENTS
+
 
 def _position(node):
     position = node.get("pos", {})
@@ -18,8 +20,9 @@ def _variable(declaration):
 
 
 class _FunctionLowerer:
-    def __init__(self, declaration):
+    def __init__(self, declaration, grow_arrays):
         self.declaration = declaration
+        self.grow_arrays = grow_arrays
         self.next_temporary = 0
         self.function = {
             "name": declaration["name"],
@@ -97,8 +100,10 @@ class _FunctionLowerer:
             arguments = [self._value(node["base"]), self._value(node["index"])]
             if kind == "ArrayUpdate":
                 arguments.append(self._value(node["value"]))
-            return self._result("set" if kind == "ArrayUpdate" else "get", node,
-                                value_type, arguments)
+                op = "set_grow" if self.grow_arrays else "set"
+            else:
+                op = "get"
+            return self._result(op, node, value_type, arguments)
         raise ValueError("Неподдерживаемое исполняемое выражение: %s" % kind)
 
     def _boolean_value(self, node):
@@ -175,17 +180,21 @@ class _FunctionLowerer:
             raise ValueError("Неподдерживаемый исполняемый оператор: %s" % kind)
 
     def run(self):
+        if self.grow_arrays:
+            for variable in self.declaration["returns"] + self.declaration.get("locals", []):
+                if _variable(variable)["type"] in ARRAY_ELEMENTS:
+                    self._emit("empty_array", variable, dest="v:" + variable["name"])
         self._statement(self.declaration["body"])
         self._emit("return", self.declaration, args=[
             {"var": "v:" + variable["name"]} for variable in self.function["returns"]])
         return self.function
 
 
-def lower(ast):
+def lower(ast, *, grow_arrays=False):
     """Построить новый модуль IR из дерева, в котором уже проверены имена и типы."""
     declarations = ast.get("declarations", [])
     return {"version": 1,
-            "functions": [_FunctionLowerer(declaration).run() for declaration in declarations
+            "functions": [_FunctionLowerer(declaration, grow_arrays).run() for declaration in declarations
                           if declaration["kind"] == "Function"],
             "formulas": [deepcopy(declaration) for declaration in declarations
                          if declaration["kind"] == "Formula"]}

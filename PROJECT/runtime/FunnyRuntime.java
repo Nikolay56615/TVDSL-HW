@@ -12,11 +12,29 @@ public final class FunnyRuntime {
         }
     }
 
+    public static ImmutableIntArray setInBounds(ImmutableIntArray source, int index, int value) {
+        source.get(index);
+        return source.with(index, value);
+    }
+
+    public static ImmutableBoolArray setInBounds(ImmutableBoolArray source, int index, boolean value) {
+        source.get(index);
+        return source.with(index, value);
+    }
+
     public static ImmutableIntArray copyArray(ImmutableIntArray source) {
         int[] values = new int[source.length()];
         for (int index = 0; index < values.length; index++) {
             values[index] = source.get(index);
         }
         return ImmutableIntArray.copyOf(values);
+    }
+
+    public static ImmutableBoolArray copyArray(ImmutableBoolArray source) {
+        boolean[] values = new boolean[source.length()];
+        for (int index = 0; index < values.length; index++) {
+            values[index] = source.get(index);
+        }
+        return ImmutableBoolArray.copyOf(values);
     }
 }

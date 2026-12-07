@@ -1,0 +1,8 @@
+main(a:array<bool>, i:int, flag:bool) returns r:array<bool>
+    requires 0 <= i and i < length(a)
+    ensures length(r) == length(a) and r[i] == flag
+        and forall(j:int | (0 <= j and j < length(a) and j != i) -> r[j] == a[j]) {
+    r = a;
+    r[i] = flag;
+    assert r[i] == flag;
+}

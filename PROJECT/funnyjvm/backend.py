@@ -3,17 +3,21 @@
 import re
 from struct import pack
 
+from HW3.funnytypes.types import ARRAY_ELEMENTS
 from HW4.funnyir.ir import definitions, uses
 from HW4.funnyir.operations import i32
 
 from .classfile import ClassFile, Code, u2
 
 
-ARRAY = "LImmutableIntArray;"
-DESCRIPTORS = {"int": "I", "int[]": ARRAY, "bool": "Z"}
+ARRAY_CLASSES = {"int[]": "ImmutableIntArray", "bool[]": "ImmutableBoolArray"}
+DESCRIPTORS = {"int": "I", "bool": "Z",
+               **{kind: f"L{owner};" for kind, owner in ARRAY_CLASSES.items()}}
+BOXED = {"int": ("java/lang/Integer", "intValue"),
+         "bool": ("java/lang/Boolean", "booleanValue")}
 ARITHMETIC = {"+": 0x60, "-": 0x64, "*": 0x68, "/": 0x6C}
 COMPARISON = {"==": 0x9F, "!=": 0xA0, "<": 0xA1, ">=": 0xA2, ">": 0xA3, "<=": 0xA4}
-RUNTIME_CLASSES = ("ImmutableIntArray", "FunnyRuntime", "FunnyRunner")
+RUNTIME_CLASSES = ("ImmutableIntArray", "ImmutableBoolArray", "FunnyRuntime", "FunnyRunner")
 
 
 def _return_descriptor(returns):
@@ -24,11 +28,12 @@ def _return_descriptor(returns):
     return "[Ljava/lang/Object;"
 
 
-def _descriptor(function):
+def _descriptor(function, tuple_class=None):
     if len(function["params"]) > 255:
         raise ValueError(f"Метод {function['name']} принимает более 255 параметров")
     arguments = "".join(DESCRIPTORS[param["type"]] for param in function["params"])
-    return "(" + arguments + ")" + _return_descriptor(function["returns"])
+    result = f"L{tuple_class};" if tuple_class else _return_descriptor(function["returns"])
+    return "(" + arguments + ")" + result
 
 
 def _formula_name(name):
@@ -37,18 +42,53 @@ def _formula_name(name):
 
 def emit_class(module, class_name="FunnyModule", *, runtime_asserts=False):
     """Вернуть байты одного public final класса с методами public static."""
+    return emit_classes(module, class_name, runtime_asserts=runtime_asserts)[class_name]
+
+
+def _tuple_constructor(returns):
+    return "(" + "".join(DESCRIPTORS[item["type"]] for item in returns) + ")V"
+
+
+def _emit_tuple(owner, returns):
+    if len(returns) > 254:
+        raise ValueError(f"{owner}: конструктор JVM допускает до 254 возвращаемых полей")
+    target = ClassFile(owner)
+    pool, code = target.pool, Code()
+    code.local(0x19, 0)
+    code.emit(0xB7, u2(pool.method_ref("java/lang/Object", "<init>", "()V")))
+    for slot, item in enumerate(returns, 1):
+        name, kind = item["name"], item["type"]
+        descriptor = DESCRIPTORS[kind]
+        target.add_field(name, descriptor)
+        code.local(0x19, 0)
+        code.local(0x19 if kind in ARRAY_CLASSES else 0x15, slot)
+        code.emit(0xB5, u2(pool.field_ref(owner, name, descriptor)))  # putfield
+    code.emit(0xB1)  # return
+    target.add_method("<init>", _tuple_constructor(returns), code.finish(), 2,
+                      len(returns) + 1, access=0x0001)
+    code = Code()
+    code.emit(0x13, u2(pool.string(",".join(item["name"] for item in returns))))
+    code.emit(0xB0)
+    target.add_method("$fields", "()Ljava/lang/String;", code.finish(), 1, 0)
+    return target.encode()
+
+
+def emit_classes(module, class_name="FunnyModule", *, runtime_asserts=False, tuple_pojo=False):
+    """Вернуть класс модуля и, при выборе POJO, классы возвращаемых кортежей."""
     if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", class_name):
         raise ValueError("Имя JVM-класса должно быть простым идентификатором ASCII")
     if class_name.lower() in {name.lower() for name in RUNTIME_CLASSES}:
         raise ValueError("Имя класса занято средой исполнения Funny")
     functions = {function["name"]: function for function in module["functions"]}
-    descriptors = {name: _descriptor(function) for name, function in functions.items()}
+    tuples = {name: f"{class_name}$Tuple${name}" for name, function in functions.items()
+              if tuple_pojo and len(function["returns"]) > 1}
+    descriptors = {name: _descriptor(function, tuples.get(name)) for name, function in functions.items()}
     formulas = {formula["name"]: formula for formula in module.get("formulas", [])}
     used_formulas = set()
     target = ClassFile(class_name)
     for function in functions.values():
         method = _Method(target.pool, class_name, function, functions, descriptors,
-                         formulas, used_formulas, runtime_asserts)
+                         formulas, used_formulas, runtime_asserts, tuples)
         target.add_method(function["name"], descriptors[function["name"]],
                           method.compile(), method.max_stack, method.max_locals)
     emitted = set()
@@ -61,18 +101,19 @@ def emit_class(module, class_name="FunnyModule", *, runtime_asserts=False):
             "types": {"v:" + param["name"]: param["type"] for param in formula["params"]},
         }
         method = _Method(target.pool, class_name, function, functions, descriptors,
-                         formulas, used_formulas, runtime_asserts)
+                         formulas, used_formulas, runtime_asserts, tuples)
         method._predicate_value(formula["predicate"])
         method.code.emit(0xAC)  # ireturn
         target.add_method(function["name"], _descriptor(function), method.code.finish(),
                           method.max_stack, method.max_locals, access=0x000A)  # private static
         emitted.add(name)
-    return target.encode()
+    return {class_name: target.encode(),
+            **{owner: _emit_tuple(owner, functions[name]["returns"]) for name, owner in tuples.items()}}
 
 
 class _Method:
     def __init__(self, pool, owner, function, functions, descriptors,
-                 formulas, used_formulas, runtime_asserts):
+                 formulas, used_formulas, runtime_asserts, tuples):
         self.pool = pool
         self.owner = owner
         self.function = function
@@ -81,6 +122,7 @@ class _Method:
         self.formulas = formulas
         self.used_formulas = used_formulas
         self.runtime_asserts = runtime_asserts
+        self.tuples = tuples
         self.code = Code()
         self.types = function["types"]
         self.parameters = ["v:" + param["name"] for param in function["params"]]
@@ -94,16 +136,16 @@ class _Method:
                     longest_call = max(longest_call, len(instruction["args"]))
         registers = self.parameters + sorted(referenced - set(self.parameters))
         self.slots = {name: index for index, name in enumerate(registers)}
-        # Временные значения HW4 создаются перед использованием. Для имён из
-        # Funny нужен отдельный признак, чтобы начальный 0 JVM не скрыл ошибку.
+        # Флаги отличают начальное значение слота JVM от присваивания в Funny.
         variables = [name for name in registers[len(self.parameters):] if name.startswith("v:")]
         self.flags = {name: len(registers) + index for index, name in enumerate(variables)}
         self.max_locals = len(registers) + len(self.flags)
         if self.max_locals > 65535:
             raise ValueError(f"Методу {function['name']} не хватает локальных слотов JVM")
-        # Проверка очередного аргумента кладёт на стек флаг и строку позиции.
-        # Упаковке кортежа и операциям с массивами хватает восьми слов.
+        # Проверка аргумента добавляет на стек флаг и позицию.
         self.max_stack = max(8, longest_call + 2)
+        if function["name"] in tuples:
+            self.max_stack = max(self.max_stack, len(function["returns"]) + 4)
 
     def _integer(self, value):
         value = i32(int(value))
@@ -131,12 +173,14 @@ class _Method:
             self.code.local(0x15, self.flags[name])  # iload
             self.code.emit(0x13, u2(self.pool.string(location)))
             self._invoke("FunnyRuntime", "requireDefined", "(ILjava/lang/String;)V", static=True)
-        self.code.local(0x19 if self.types[name] == "int[]" else 0x15, self.slots[name])
+        self.code.local(0x19 if self.types[name] in ARRAY_CLASSES else 0x15, self.slots[name])
 
-    def _store(self, name):
-        array = self.types[name] == "int[]"
-        if array and name.startswith("v:"):
-            self._invoke("FunnyRuntime", "copyArray", f"({ARRAY}){ARRAY}", static=True)
+    def _store(self, name, *, copy_array=True):
+        kind = self.types[name]
+        array = kind in ARRAY_CLASSES
+        if array and copy_array and name.startswith("v:"):
+            descriptor = DESCRIPTORS[kind]
+            self._invoke("FunnyRuntime", "copyArray", f"({descriptor}){descriptor}", static=True)
         self.code.local(0x3A if array else 0x36, self.slots[name])
         if name in self.flags:
             self._integer(1)
@@ -202,13 +246,14 @@ class _Method:
         elif kind == "Index":
             self._predicate_value(node["base"], occupied)
             self._predicate_value(node["index"], occupied + 1)
-            self._invoke("ImmutableIntArray", "get", "(I)I")
+            element = DESCRIPTORS[node["inferred_type"]]
+            self._invoke(ARRAY_CLASSES[node["base"]["inferred_type"]], "get", f"(I){element}")
         elif kind == "Call":
             for index, argument in enumerate(node["args"]):
                 self._predicate_value(argument, occupied + index)
             name = node["name"]
             if name == "length":
-                self._invoke("ImmutableIntArray", "length", "()I")
+                self._invoke(ARRAY_CLASSES[node["args"][0]["inferred_type"]], "length", "()I")
             elif name in self.formulas:
                 self.used_formulas.add(name)
                 signature = _descriptor({**self.formulas[name], "returns": [{"type": "bool"}]})
@@ -241,15 +286,22 @@ class _Method:
             self._store(destinations[0])
             return
         integer_tuple = _return_descriptor(returns) == "[I"
+        tuple_class = self.tuples.get(name)
         for index, (destination, value) in enumerate(zip(destinations, returns)):
             self.code.emit(0x59)  # dup
+            value_type = value["type"]
+            if tuple_class:
+                field = self.pool.field_ref(tuple_class, value["name"], DESCRIPTORS[value_type])
+                self.code.emit(0xB4, u2(field))  # getfield
+                self._store(destination)
+                continue
             self._integer(index)
             self.code.emit(0x2E if integer_tuple else 0x32)  # iaload / aaload
             if not integer_tuple:
-                kind = "ImmutableIntArray" if value["type"] == "int[]" else "java/lang/Integer"
+                kind = ARRAY_CLASSES[value_type] if value_type in ARRAY_CLASSES else BOXED[value_type][0]
                 self.code.emit(0xC0, u2(self.pool.class_ref(kind)))  # checkcast
-                if value["type"] == "int":
-                    self._invoke(kind, "intValue", "()I")
+                if value_type in BOXED:
+                    self._invoke(kind, BOXED[value_type][1], "()" + DESCRIPTORS[value_type])
             self._store(destination)
         self.code.emit(0x57)  # pop
 
@@ -258,7 +310,16 @@ class _Method:
         returns = self.function["returns"]
         if len(returns) == 1:
             self._load(args[0], instruction)
-            self.code.emit(0xB0 if returns[0]["type"] == "int[]" else 0xAC)
+            self.code.emit(0xB0 if returns[0]["type"] in ARRAY_CLASSES else 0xAC)
+            return
+        tuple_class = self.tuples.get(self.function["name"])
+        if tuple_class:
+            self.code.emit(0xBB, u2(self.pool.class_ref(tuple_class)))  # new
+            self.code.emit(0x59)
+            for argument in args:
+                self._load(argument, instruction)
+            self.code.emit(0xB7, u2(self.pool.method_ref(tuple_class, "<init>", _tuple_constructor(returns))))
+            self.code.emit(0xB0)
             return
         integer_tuple = _return_descriptor(returns) == "[I"
         self._integer(len(returns))
@@ -270,8 +331,10 @@ class _Method:
             self.code.emit(0x59)  # dup
             self._integer(index)
             self._load(argument, instruction)
-            if not integer_tuple and value["type"] == "int":
-                self._invoke("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", static=True)
+            value_type = value["type"]
+            if not integer_tuple and value_type in BOXED:
+                kind = BOXED[value_type][0]
+                self._invoke(kind, "valueOf", f"({DESCRIPTORS[value_type]})L{kind};", static=True)
             self.code.emit(0x4F if integer_tuple else 0x53)  # iastore / aastore
         self.code.emit(0xB0)  # areturn
 
@@ -304,21 +367,32 @@ class _Method:
             self._binary(instruction["operator"])
         elif op == "unary":
             self._unary(instruction["operator"])
-        elif op == "length":
-            self._invoke("ImmutableIntArray", "length", "()I")
-        elif op == "get":
-            self._invoke("ImmutableIntArray", "get", "(I)I")
-        elif op == "set":
-            self._invoke("ImmutableIntArray", "with", f"(II){ARRAY}")
+        elif op == "empty_array":
+            kind = self.types[instruction["dest"]]
+            element = ARRAY_ELEMENTS[kind]
+            self._integer(0)
+            self.code.emit(0xBC, b"\x0a" if element == "int" else b"\x04")  # newarray
+            descriptor = f"([{DESCRIPTORS[element]}){DESCRIPTORS[kind]}"
+            self._invoke(ARRAY_CLASSES[kind], "of", descriptor, static=True)
+        elif op in {"length", "get", "set", "set_grow"}:
+            kind = self.types[instruction["args"][0]["var"]]
+            element = DESCRIPTORS[ARRAY_ELEMENTS[kind]]
+            array = DESCRIPTORS[kind]
+            if op == "set":
+                self._invoke("FunnyRuntime", "setInBounds", f"({array}I{element}){array}", static=True)
+            else:
+                name, descriptor = {"length": ("length", "()I"), "get": ("get", f"(I){element}"),
+                                    "set_grow": ("with", f"(I{element}){array}")}[op]
+                self._invoke(ARRAY_CLASSES[kind], name, descriptor)
         elif op != "copy":
             raise ValueError(f"Неизвестная инструкция IR: {op}")
-        self._store(instruction["dest"])
+        self._store(instruction["dest"], copy_array=op != "empty_array")
 
     def compile(self):
         for name, slot in self.slots.items():
             if slot < len(self.parameters):
                 continue
-            array = self.types[name] == "int[]"
+            array = self.types[name] in ARRAY_CLASSES
             self.code.emit(0x01 if array else 0x03)  # aconst_null / iconst_0
             self.code.local(0x3A if array else 0x36, slot)
         for slot in self.flags.values():

@@ -90,7 +90,7 @@ def verify(variant, retries, properties, out, *, spin="spin", cc="gcc",
     with TemporaryDirectory(prefix="hw5-spin-") as temporary:
         build = Path(temporary)
         (build / "protocol.pml").write_text(source, encoding="utf-8")
-        # Spin сам вызывает C-препроцессор. Передаём тот же компилятор, что собирает pan.
+        # Spin и сборка pan используют C-препроцессор выбранного компилятора.
         preprocess = subprocess.list2cmdline([cc, "-E", "-x", "c"])
         generate = [spin, "-P" + preprocess, "-a", "protocol.pml"]
         process = run(generate, build, timeout)

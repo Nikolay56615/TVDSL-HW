@@ -1,0 +1,4 @@
+main(x:bool) returns r:bool
+    ensures r {
+    r = x;
+}

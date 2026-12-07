@@ -8,7 +8,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from .symbols import CallableSymbol, Scope, VariableSymbol
-from .types import (ARRAY, BOOL, ERROR, INT, VARIABLE_TYPES, TypeVar,
+from .types import (ARRAY, ARRAY_ELEMENTS, BOOL, BOOL_ARRAY, ERROR, EXTENDED_VARIABLE_TYPES,
+                    INT, VARIABLE_TYPES, TypeVar,
                     Unification, UnificationError, resolve, type_name)
 
 
@@ -45,9 +46,11 @@ _LOGICAL = {"and", "or", "->"}
 
 
 class _Checker:
-    def __init__(self, ast, implicit_locals=False):
+    def __init__(self, ast, implicit_locals=False, extended_types=False):
         self.ast = ast
         self.implicit_locals = implicit_locals
+        self.extended_types = extended_types
+        self.variable_types = EXTENDED_VARIABLE_TYPES if extended_types else VARIABLE_TYPES
         self.diagnostics = []
         self.reported = set()
         self.callables = {"length": CallableSymbol("length", "Function", [ARRAY], [INT])}
@@ -68,10 +71,9 @@ class _Checker:
             node["inferred_type"] = result
         return result
 
-    @staticmethod
-    def _declared_type(declaration):
+    def _declared_type(self, declaration):
         value = declaration.get("type")
-        return value if value in VARIABLE_TYPES else ERROR
+        return value if value in self.variable_types else ERROR
 
     def _signature(self, declaration):
         params = [self._declared_type(var) for var in declaration.get("params", [])]
@@ -101,11 +103,11 @@ class _Checker:
         declared = declaration.get("type")
         if declared is None and infer:
             value = TypeVar(declaration["name"])
-        elif declared in VARIABLE_TYPES:
+        elif declared in self.variable_types:
             value = declared
         else:
             self._error(declaration, "invalid_type",
-                        "У переменной %r ожидался явный тип int или int[], получен %r"
+                        "У переменной %r указан недопустимый тип %r"
                         % (declaration["name"], declared))
             value = ERROR
         symbol = VariableSymbol(declaration["name"], value, declaration, readonly)
@@ -203,9 +205,8 @@ class _Checker:
             return ERROR
         value = resolve(symbol.type)
         if isinstance(value, TypeVar):
-            # Из a[i] = v можно вывести тип a: int[], если всё присваивание верно.
-            # Здесь разрешаем чтение a только для обновления массива.
-            # Чтение справа, как в a[i] = a[0], всё ещё требует известного типа.
+            # Тип массива можно вывести из записи a[i] = v.
+            # Обычное чтение a[0] требует уже известного типа.
             if symbol is update_target:
                 return ARRAY
             self._error(node, "unresolved_type",
@@ -215,21 +216,24 @@ class _Checker:
 
     def _call(self, node, scope, context, allow_tuple):
         before = len(self.diagnostics)
-        actuals = [self._expression(arg, scope, "value") for arg in node.get("args", [])]
+        argument_context = "predicate" if self.extended_types and context == "predicate" else "value"
+        actuals = [self._expression(arg, scope, argument_context) for arg in node.get("args", [])]
         symbol = self.callables.get(node["name"])
         if symbol is None:
             self._error(node, "unknown_callable", "Неизвестная функция или формула %r" % node["name"])
             return ERROR
         if symbol.category == "Formula" and context != "predicate":
             self._error(node, "callable_context", "Формула %r разрешена только в предикатах" % symbol.name)
-        elif symbol.category == "Function" and context != "value":
+        elif not self.extended_types and symbol.category == "Function" and context != "value":
             self._error(node, "callable_context",
                         "Функция %r используется как значение, а не как предикат" % symbol.name)
         if len(actuals) != len(symbol.params):
             self._error(node, "argument_count", "Вызов %r ожидает %d аргументов, получено %d"
                         % (symbol.name, len(symbol.params), len(actuals)))
         for arg, actual, expected in zip(node.get("args", []), actuals, symbol.params):
-            if expected != ERROR:
+            if self.extended_types and symbol.name == "length":
+                self._expect_array(actual, arg)
+            elif expected != ERROR:
                 self._expect(actual, expected, arg)
         if len(symbol.returns) != 1 and not allow_tuple:
             self._error(node, "result_count",
@@ -255,7 +259,7 @@ class _Checker:
         elif kind == "Unary":
             operation = node.get("op")
             expected = INT if operation == "-" else BOOL
-            child_context = "value" if operation == "-" else (
+            child_context = "value" if operation == "-" and not self.extended_types else (
                 "predicate" if context == "predicate" else "condition")
             operand = self._expression(node.get("operand"), scope, child_context)
             if operation not in {"-", "not"}:
@@ -265,10 +269,13 @@ class _Checker:
         elif kind == "Binary":
             operation = node.get("op")
             expected = BOOL if operation in _LOGICAL else INT
-            child_context = ("predicate" if context == "predicate" else "condition") \
-                if operation in _LOGICAL else "value"
+            child_context = "value"
+            if operation in _LOGICAL or self.extended_types:
+                child_context = "predicate" if context == "predicate" else "condition"
             left = self._expression(node.get("left"), scope, child_context)
             right = self._expression(node.get("right"), scope, child_context)
+            if self.extended_types and operation in {"==", "!="} and left == BOOL:
+                expected = BOOL
             valid_left = self._expect(left, expected, node.get("left"))
             valid_right = self._expect(right, expected, node.get("right"))
             if operation not in _ARITHMETIC | _COMPARISONS | _LOGICAL:
@@ -278,7 +285,7 @@ class _Checker:
         elif kind in {"Index", "ArrayUpdate"}:
             base = self._expression(node.get("base"), scope, "value", update_target=update_target)
             index = self._expression(node.get("index"), scope, "value")
-            base_valid = self._expect(base, ARRAY, node.get("base"))
+            base_node = node.get("base")
             index_valid = self._expect(index, INT, node.get("index"))
             value_valid = True
             if kind == "ArrayUpdate":
@@ -288,9 +295,14 @@ class _Checker:
                 # а не выражению v. Проверка типов ниже отклонит второй индекс.
                 inner_target = update_target if item_node and item_node.get("kind") == "ArrayUpdate" else None
                 item = self._expression(item_node, scope, "value", update_target=inner_target)
-                value_valid = self._expect(item, INT, item_node)
+                if (self.extended_types and item == BOOL and update_target is not None
+                        and isinstance(resolve(update_target.type), TypeVar)
+                        and base_node.get("kind") == "Name" and base_node.get("name") == update_target.name):
+                    base = self._annotate(base_node, BOOL_ARRAY)
+                value_valid = self._expect(item, ARRAY_ELEMENTS.get(base, INT), item_node)
+            base_valid = self._expect_array(base, base_node)
             if base_valid and index_valid and value_valid:
-                value = ARRAY if kind == "ArrayUpdate" else INT
+                value = base if kind == "ArrayUpdate" else ARRAY_ELEMENTS[base]
         elif kind == "Quantifier":
             child_scope = Scope(scope)
             binder, accepted = self._declare(node["variable"], child_scope, readonly=True)
@@ -303,6 +315,11 @@ class _Checker:
         elif kind != "Error":
             self._error(node, "unsupported_node", "Неизвестное выражение %r" % kind)
         return self._annotate(node, value)
+
+    def _expect_array(self, value, node):
+        if self.extended_types and value == BOOL_ARRAY:
+            return True
+        return self._expect(value, ARRAY, node)
 
     def _target(self, node, scope):
         symbol = scope.lookup(node["name"])
@@ -334,9 +351,9 @@ class _Checker:
         for target, symbol, actual in zip(targets, symbols, values):
             if actual == ERROR or symbol is None:
                 continue
-            if actual not in VARIABLE_TYPES:
+            if actual not in self.variable_types:
                 self._error(rhs, "type_mismatch",
-                            "Переменной можно присвоить int или int[], получен %s" % actual)
+                            "Недопустимый тип присваиваемого значения %s" % actual)
                 continue
             try:
                 transaction.unify(symbol.type, actual)
@@ -379,6 +396,6 @@ class _Checker:
             self._error(node, "unsupported_node", "Неизвестный оператор %r" % kind)
 
 
-def check_ast(ast, *, implicit_locals=False):
+def check_ast(ast, *, implicit_locals=False, extended_types=False):
     """Проверить копию дерева HW2 и вернуть её с типами и списком ошибок."""
-    return _Checker(deepcopy(ast), implicit_locals).run()
+    return _Checker(deepcopy(ast), implicit_locals, extended_types).run()

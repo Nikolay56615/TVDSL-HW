@@ -24,6 +24,9 @@ def _argument(value, expected, name):
     if expected == "int[]" and isinstance(value, (list, tuple)):
         if all(type(item) is int for item in value):
             return tuple(i32(item) for item in value)
+    if expected == "bool[]" and isinstance(value, (list, tuple)):
+        if all(type(item) is bool for item in value):
+            return tuple(value)
     if expected == "bool" and type(value) is bool:
         return value
     raise IRRuntimeError("argument_type", "Аргумент %r должен иметь тип %s" % (name, expected))
@@ -59,12 +62,14 @@ class _Machine:
         return value
 
     @staticmethod
-    def _index(array, index, pos):
+    def _index(array, index, pos, *, growing=False):
         if type(index) is not int:
             raise IRRuntimeError("invalid_ir", "Индекс должен быть целым", pos)
         # В Python отрицательный индекс допустим, в Funny и JVM — ошибка.
-        if index < 0 or index >= len(array):
+        if index < 0 or (not growing and index >= len(array)):
             raise IRRuntimeError("array_bounds", "Индекс %d вне массива длины %d" % (index, len(array)), pos)
+        if growing and index == 2**31 - 1:
+            raise IRRuntimeError("out_of_memory", "Требуемая длина массива превышает предел JVM", pos)
 
     def call(self, name, arguments, depth=0, call_pos=None):
         if depth >= self.max_depth:
@@ -94,19 +99,23 @@ class _Machine:
                 try:
                     if op == "copy":
                         registers[instruction["dest"]] = args[0]
+                    elif op == "empty_array":
+                        registers[instruction["dest"]] = ()
                     elif op == "unary":
                         registers[instruction["dest"]] = evaluate_unary(instruction["operator"], args[0])
                     elif op == "binary":
                         registers[instruction["dest"]] = evaluate_binary(instruction["operator"], *args)
                     elif op == "length":
                         registers[instruction["dest"]] = len(self._array(args[0], pos))
-                    elif op in {"get", "set"}:
+                    elif op in {"get", "set", "set_grow"}:
                         array, index = self._array(args[0], pos), args[1]
-                        self._index(array, index, pos)
+                        self._index(array, index, pos, growing=op == "set_grow")
                         if op == "get":
                             registers[instruction["dest"]] = array[index]
                         else:
-                            registers[instruction["dest"]] = array[:index] + (i32(args[2]),) + array[index + 1:]
+                            item = args[2] if type(args[2]) is bool else i32(args[2])
+                            gap = (False if type(item) is bool else 0,) * max(0, index - len(array))
+                            registers[instruction["dest"]] = array[:index] + gap + (item,) + array[index + 1:]
                     elif op == "call":
                         values = self.call(instruction["name"], args, depth + 1, pos)
                         if len(values) != len(instruction["dests"]):

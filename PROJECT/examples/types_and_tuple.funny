@@ -1,0 +1,18 @@
+enabled(flags:array<bool>, gate:bool) returns r:bool {
+    r = gate and length(flags) > 0 and flags[0];
+}
+
+triple(a:array<int>, flags:array<bool>, gate:bool)
+    returns size:int, ok:bool, updated:array<bool> {
+    size = length(a);
+    ok = enabled(flags, gate);
+    updated = flags;
+    if (length(updated) > 0) {
+        updated[0] = not ok;
+    }
+}
+
+main(a:int[], flags:array<bool>, gate:bool) returns result:bool {
+    n, ok, changed = triple(a, flags, gate);
+    result = n > 0 and ok and not changed[0];
+}

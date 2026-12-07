@@ -18,6 +18,8 @@ def evaluate_binary(operator, left, right):
     if operator in {"and", "or", "->"}:
         return {"and": left and right, "or": left or right,
                 "->": not left or right}[operator]
+    if type(left) is bool and type(right) is bool and operator in {"==", "!="}:
+        return (left == right) if operator == "==" else (left != right)
     left, right = i32(left), i32(right)
     if operator == "+":
         return i32(left + right)

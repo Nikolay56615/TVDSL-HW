@@ -70,7 +70,8 @@ def _category(expression):
 class _Parser:
     """tokens - поток с EOF в конце; index - номер текущего токена."""
 
-    def __init__(self, tokens):
+    def __init__(self, tokens, *, extended_types=False):
+        self.extended_types = extended_types
         raw = list(tokens)
         # Ошибки лексера уже записаны в lexer.py; пробелы и ошибки пропускаем.
         self.tokens = [token for token in raw
@@ -207,6 +208,16 @@ class _Parser:
         return _node("VariableDecl", name, name=name.lexeme, type=variable_type)
 
     def _type(self):
+        if self.extended_types:
+            if self._match("bool"):
+                return "bool"
+            if self._match("array"):
+                self._expect("<")
+                if self._text() not in {"int", "bool"}:
+                    self._fail("Ожидался тип элемента массива int или bool")
+                element = self._advance().lexeme
+                self._expect(">")
+                return element + "[]"
         self._expect("int")
         if self._match("["):
             self._expect("]")
@@ -247,11 +258,15 @@ class _Parser:
             if has_requires:
                 self._diagnose("Повторное предусловие 'requires'", late_requires)
             requires = self._predicate()
-        ensures = self._predicate() if self._match("ensures") else _node("Bool", position, value=False)
+        has_ensures = self._match("ensures") is not None
+        ensures = self._predicate() if has_ensures else _node("Bool", position, value=False)
         locals_ = self._variables(False) if self._match("uses") else []
         body = self._recovered_statement()
-        return _node("Function", position, name=name.lexeme, params=params, returns=returns,
-                     requires=requires, ensures=ensures, locals=locals_, body=body)
+        function = _node("Function", position, name=name.lexeme, params=params, returns=returns,
+                         requires=requires, ensures=ensures, locals=locals_, body=body)
+        if self.extended_types:
+            function["has_ensures"] = has_ensures
+        return function
 
     def _recovered_statement(self):
         start, position = self.index, self.token
@@ -351,13 +366,15 @@ class _Parser:
         return _node("Assign", name, targets=targets, value=value)
 
     def _require_arithmetic(self, expression):
-        if _category(expression) == "boolean":
+        if not self.extended_types and _category(expression) == "boolean":
             pos = expression["pos"]
             self.diagnostics.append(Diagnostic("syntax", pos["line"], pos["col"],
                                                "Ожидалось арифметическое выражение, получен предикат"))
 
     def _require_boolean(self, expression, predicate):
         category = _category(expression)
+        if self.extended_types and (category == "call" or expression["kind"] in {"Name", "Index"}):
+            return
         # В предикате f(x) может быть ссылкой на формулу. В if/while нужен
         # boolean: сравнение, логическая операция или true/false.
         if category == "boolean" or (predicate and category == "call"):
@@ -493,9 +510,9 @@ class _Parser:
             if self._match("("):
                 args = []
                 if self._text() != ")":
-                    args.append(self._arithmetic())
+                    args.append(self._expression(predicate) if self.extended_types else self._arithmetic())
                     while self._match(","):
-                        args.append(self._arithmetic())
+                        args.append(self._expression(predicate) if self.extended_types else self._arithmetic())
                 self._expect(")")
                 return _node("Call", token, name=token.lexeme, args=args)
             if text == "length":
@@ -522,10 +539,10 @@ class _Parser:
                      variable=variable, predicate=body)
 
 
-def parse_tokens(tokens):
+def parse_tokens(tokens, *, extended_types=False):
     """Поток Token -> ParseResult (дерево и список синтаксических ошибок).
 
     EOF добавляется, если его нет в потоке. После ошибки разбираем дальше;
     вместо неразобранного оператора в дереве остаётся узел Error.
     """
-    return _Parser(tokens).parse()
+    return _Parser(tokens, extended_types=extended_types).parse()

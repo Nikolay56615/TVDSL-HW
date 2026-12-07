@@ -26,7 +26,7 @@ class ConstantPool:
         return self.indices[key]
 
     def utf8(self, text):
-        # Имена и строки, которые эмиттер кладёт в .class, состоят из ASCII.
+        # Строки таблицы констант состоят из ASCII.
         encoded = text.encode("ascii")
         if len(encoded) > 65535:
             raise ValueError("Слишком длинная строка в таблице констант JVM")
@@ -44,6 +44,10 @@ class ConstantPool:
     def method_ref(self, owner, name, descriptor):
         signature = self._entry(12, u2(self.utf8(name)) + u2(self.utf8(descriptor)))
         return self._entry(10, u2(self.class_ref(owner)) + u2(signature))
+
+    def field_ref(self, owner, name, descriptor):
+        signature = self._entry(12, u2(self.utf8(name)) + u2(self.utf8(descriptor)))
+        return self._entry(9, u2(self.class_ref(owner)) + u2(signature))
 
     def encode(self):
         return u2(len(self.entries) + 1) + b"".join(self.entries)
@@ -90,6 +94,11 @@ class ClassFile:
         self.super_class = self.pool.class_ref("java/lang/Object")
         self.code_name = self.pool.utf8("Code")
         self.methods = []
+        self.fields = []
+
+    def add_field(self, name, descriptor):
+        self.fields.append(u2(0x0011) + u2(self.pool.utf8(name))
+                           + u2(self.pool.utf8(descriptor)) + u2(0))  # public final
 
     def add_method(self, name, descriptor, code, max_stack, max_locals, *, access=0x0009):
         if max_locals > 65535 or len(self.methods) == 65535:
@@ -102,6 +111,6 @@ class ClassFile:
     def encode(self):
         # Версия 49 позволяет JVM проверить переходы по типам без StackMapTable.
         header = bytes.fromhex("CA FE BA BE") + u2(0) + u2(49) + self.pool.encode()
-        # public final super, без интерфейсов и полей.
-        declaration = u2(0x0031) + u2(self.this_class) + u2(self.super_class) + bytes(4)
-        return header + declaration + u2(len(self.methods)) + b"".join(self.methods) + u2(0)
+        declaration = u2(0x0031) + u2(self.this_class) + u2(self.super_class) + u2(0)
+        fields = u2(len(self.fields)) + b"".join(self.fields)
+        return header + declaration + fields + u2(len(self.methods)) + b"".join(self.methods) + u2(0)

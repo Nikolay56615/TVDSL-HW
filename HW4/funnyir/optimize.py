@@ -43,8 +43,7 @@ def _simplify(instruction: dict) -> dict:
         return _copy(instruction, left)
     if operator == "*" and _is_integer(left, 1):
         return _copy(instruction, right)
-    # Не заменяем x*0, 0/x и x/x константами: это может убрать
-    # чтение переменной без значения или деление на ноль.
+    # Подстановки для x*0, 0/x и x/x могут скрыть ошибки чтения или деления.
     return instruction
 
 
@@ -89,8 +88,7 @@ def _local_pass(function: dict, *, constants: bool, simplify: bool) -> None:
                     instruction.update(op="jump", target=target)
             if simplify:
                 instruction = _simplify(instruction)
-            # Аргументы уже обработаны с прежними значениями регистров.
-            # После записи старое значение регистра больше нельзя подставлять.
+            # Запись сбрасывает предыдущую константу регистра.
             for destination in definitions(instruction):
                 known.pop(destination, None)
             if (
@@ -157,7 +155,7 @@ def _definitely_defined(function: dict, cfg: dict) -> dict:
 
 
 def _removable(instruction: dict) -> bool:
-    return instruction["op"] in {"copy", "unary"} or (
+    return instruction["op"] in {"copy", "unary", "empty_array"} or (
         instruction["op"] == "binary" and instruction["operator"] != "/"
     )
 

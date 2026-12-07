@@ -42,13 +42,13 @@ def _metrics(module, analyses):
             "colors": max((value["color_count"] for value in analyses.values()), default=0)}
 
 
-def _compile(checked, optimize, constants, simplify, cse, dce):
+def _compile(checked, optimize, constants, simplify, cse, dce, grow_arrays):
     if not checked.ok:
         return CompilationResult(None, None, list(checked.diagnostics), {}, {}, {})
     from .analysis import analyze
     from .lower import lower
     from .optimize import optimize_module
-    before = lower(checked.ast)
+    before = lower(checked.ast, grow_arrays=grow_arrays)
     after = (optimize_module(before, constants=constants, simplify=simplify, cse=cse, dce=dce)
              if optimize else deepcopy(before))
     analysis_before = {function["name"]: analyze(function) for function in before["functions"]}
@@ -61,17 +61,18 @@ def _compile(checked, optimize, constants, simplify, cse, dce):
 
 
 def compile_source(source, *, optimize=True, constants=True, simplify=True,
-                   cse=True, dce=True, table=None, implicit_locals=False):
+                   cse=True, dce=True, table=None, implicit_locals=False, extended_types=False,
+                   grow_arrays=False):
     """Исходный текст -> две версии IR и результаты их анализа."""
-    checked = check(source, table, implicit_locals=implicit_locals)
-    return _compile(checked, optimize, constants, simplify, cse, dce)
+    checked = check(source, table, implicit_locals=implicit_locals, extended_types=extended_types)
+    return _compile(checked, optimize, constants, simplify, cse, dce, grow_arrays)
 
 
 def compile_ast(ast, *, optimize=True, constants=True, simplify=True, cse=True, dce=True,
-                implicit_locals=False):
+                implicit_locals=False, extended_types=False, grow_arrays=False):
     """Проверить копию AST HW3 и получить IR, не меняя переданное дерево."""
-    checked = check_ast(ast, implicit_locals=implicit_locals)
-    return _compile(checked, optimize, constants, simplify, cse, dce)
+    checked = check_ast(ast, implicit_locals=implicit_locals, extended_types=extended_types)
+    return _compile(checked, optimize, constants, simplify, cse, dce, grow_arrays)
 
 
 __all__ = ["compile_source", "compile_ast", "CompilationResult", "execute", "IRRuntimeError"]

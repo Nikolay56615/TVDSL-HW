@@ -98,7 +98,7 @@ def _predicate_text(node):
 def _instruction_text(instruction):
     op = instruction["op"]
     arguments = ", ".join(_operand_text(arg) for arg in instruction.get("args", []))
-    if op in {"copy", "length", "get", "set"}:
+    if op in {"copy", "length", "get", "set", "set_grow", "empty_array"}:
         text = "%s = %s %s" % (instruction["dest"], op, arguments)
     elif op in {"unary", "binary"}:
         text = "%s = %s %s %s" % (instruction["dest"], op,

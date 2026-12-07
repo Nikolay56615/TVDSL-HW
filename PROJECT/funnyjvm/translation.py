@@ -57,7 +57,7 @@ def _translate_block(block, prefix, inputs, lines):
     else:
         raise ValueError("В конце блока нужен return")
 
-    # Отдельно учитываем исключение JVM: деление битовых векторов само по себе его не моделирует.
+    # Деление в SMT возвращает значение даже при нулевом делителе.
     condition = f"(and true {' '.join(guards)})" if guards else "true"
     lines.append(f"(define-fun {prefix}_ok () Bool {condition})")
     return operands

@@ -10,8 +10,11 @@ from dataclasses import dataclass
 INT = "int"
 ARRAY = "int[]"
 BOOL = "bool"
+BOOL_ARRAY = "bool[]"
 ERROR = "error"
 VARIABLE_TYPES = {INT, ARRAY}
+EXTENDED_VARIABLE_TYPES = VARIABLE_TYPES | {BOOL, BOOL_ARRAY}
+ARRAY_ELEMENTS = {ARRAY: INT, BOOL_ARRAY: BOOL}
 
 
 @dataclass(eq=False)
