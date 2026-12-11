@@ -32,20 +32,24 @@ def sort_pair_post(a, b, low, high):
     return low <= high and (low, high) in ((a, b), (b, a))
 
 
-def sum_to_pre(n):
-    return 0 <= n <= 65536
+def sum_to_domain(a, n):
+    return 0 <= n <= len(a) and all(value >= 0 for value in a[:n])
 
 
-def sum_to_post(n, r):
-    return n >= 0 and r == n * (n - 1) // 2
+def sum_to_pre(a, n):
+    return sum_to_domain(a, n) and sum(a[:n]) <= MAX_INT
 
 
-def divide_pre(x, d):
-    return x >= 0 and d > 0
+def sum_to_post(a, n, r):
+    return sum_to_domain(a, n) and r == sum(a[:n])
 
 
-def divide_post(x, d, q, rem):
-    return d > 0 and q >= 0 and 0 <= rem < d and x == d * q + rem
+def divide_pre(x, y):
+    return x >= 0 and y > 0
+
+
+def divide_post(x, y, q, r):
+    return 0 <= r < y and x == y * q + r
 
 
 class ProofExamplesTests(unittest.TestCase):
@@ -58,7 +62,7 @@ class ProofExamplesTests(unittest.TestCase):
                 for version in ("before", "after"):
                     with self.subTest(version=version):
                         module = getattr(compilation, version)
-                        results = execute(module, name, args, max_steps=2_000_000)
+                        results = execute(module, name, args)
                         self.assertTrue(
                             post(*args, *results),
                             f"Нарушено постусловие, результат {results}",
@@ -78,7 +82,8 @@ class ProofExamplesTests(unittest.TestCase):
 
     def test_sum_to(self):
         self.check_cases(
-            "sum_to", [(0,), (1,), (2,), (6,), (65536,)],
+            "sum_to", [([], 0), ([7], 1), ([2, 5, 9], 2), ([2, 5, 9], 3),
+                       ([4, -8], 1), ([MAX_INT - 2, 2], 2)],
             sum_to_pre, sum_to_post,
         )
 
@@ -92,7 +97,7 @@ class ProofExamplesTests(unittest.TestCase):
     def test_outside_precondition(self):
         for name, pre, rejected in (
             ("absolute", absolute_pre, [(MIN_INT,)]),
-            ("sum_to", sum_to_pre, [(-1,), (65537,)]),
+            ("sum_to", sum_to_pre, [([], 1), ([1], -1), ([-1], 1), ([MAX_INT, 1], 2)]),
             ("divide", divide_pre, [(-1, 3), (7, 0), (7, -1)]),
         ):
             for args in rejected:
@@ -105,6 +110,14 @@ class ProofExamplesTests(unittest.TestCase):
         result = execute(compilation.before, "absolute", [MIN_INT])
         self.assertEqual(result, [MIN_INT])
         self.assertFalse(absolute_post(MIN_INT, *result))
+
+    def test_sum_overflow_outside_precondition(self):
+        compilation = compile_example("sum_to")
+        self.assertTrue(compilation.ok, compilation.diagnostics)
+        args = ([MAX_INT, 1], 2)
+        result = execute(compilation.before, "sum_to", args)
+        self.assertEqual(result, [MIN_INT])
+        self.assertFalse(sum_to_post(*args, *result))
 
 
 if __name__ == "__main__":

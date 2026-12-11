@@ -1,8 +1,8 @@
-divide(x:int, d:int) returns q:int, rem:int {
+divide(x:int, y:int) returns q:int, r:int {
     q = 0;
-    rem = x;
-    while (rem >= d) {
-        rem = rem - d;
+    r = x;
+    while (r >= y) {
+        r = r - y;
         q = q + 1;
     }
 }
